@@ -1,9 +1,10 @@
 import { prisma } from '../../config/prisma';
 import { env } from '../../config/env';
 import { AppError } from '../../utils/errors';
+import { logger } from '../../utils/logger';
 import { PROMPT_REGISTRY } from '@edusphere/shared-config';
 import { checkPromptSafety, sanitizeOutputText } from './security';
-import { ragService } from './rag.service';
+import { ragService, truncateAtBoundary } from './rag.service';
 import type { AIAssistantResponse, AICitation, UserRole } from '@edusphere/shared-types';
 
 interface LLMResult {
@@ -15,6 +16,7 @@ interface LLMResult {
   provider: string;
   model: string;
   fallbackUsed: boolean;
+  truncated?: boolean;
 }
 
 class LLMProviderClient {
@@ -29,68 +31,80 @@ class LLMProviderClient {
       throw new Error('SIMULATED_PROVIDER_OUTAGE');
     }
 
-    if (env.AI_PROVIDER === 'openai-compatible' && env.AI_API_KEY) {
-      let lastError: unknown;
-      for (let attempt = 0; attempt <= env.AI_MAX_RETRIES; attempt++) {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), env.AI_TIMEOUT_MS);
-        try {
-          const contextBlock = params.citations
-            .map((c, i) => `[Source ${i + 1}: ${c.title}] ${c.excerpt}`)
-            .join('\n');
-          const res = await fetch(`${env.AI_API_BASE_URL}/chat/completions`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${env.AI_API_KEY}`,
-            },
-            signal: controller.signal,
-            body: JSON.stringify({
+    let missingCredentialsFallback = false;
+    if (env.AI_PROVIDER === 'openai-compatible') {
+      if (!env.AI_API_KEY) {
+        logger.warn('AI_PROVIDER=openai-compatible configured without AI_API_KEY; falling back to deterministic mock provider');
+        missingCredentialsFallback = true;
+      } else {
+        let lastError: unknown;
+        for (let attempt = 0; attempt <= env.AI_MAX_RETRIES; attempt++) {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), env.AI_TIMEOUT_MS);
+          try {
+            const contextBlock = params.citations
+              .map((c, i) => `[Source ${i + 1}: ${c.title}] ${c.excerpt}`)
+              .join('\n\n');
+            const res = await fetch(`${env.AI_API_BASE_URL}/chat/completions`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${env.AI_API_KEY}`,
+              },
+              signal: controller.signal,
+              body: JSON.stringify({
+                model: env.AI_MODEL,
+                max_tokens: env.AI_MAX_TOKENS,
+                temperature: 0.2,
+                messages: [
+                  { role: 'system', content: PROMPT_REGISTRY.TEMPLATES.COURSE_QA.system },
+                  {
+                    role: 'user',
+                    content: `Task: ${params.taskType}\nAuthorized Context:\n${contextBlock || 'No authorized matching sources found.'}\n${params.learnerContext || ''}\n\nQuestion: ${params.message}`,
+                  },
+                ],
+              }),
+            });
+            clearTimeout(timer);
+            if (!res.ok) throw new Error(`Provider HTTP ${res.status}`);
+            const json = (await res.json()) as {
+              choices?: Array<{ message?: { content?: string }; finish_reason?: string }>;
+              usage?: { prompt_tokens?: number; completion_tokens?: number };
+            };
+            const finishReason = json.choices?.[0]?.finish_reason;
+            const truncated = finishReason === 'length';
+            let content = sanitizeOutputText(json.choices?.[0]?.message?.content || 'No response generated.');
+            if (truncated) {
+              content += '\n\n*(Response reached the configured token limit. Ask a more specific follow-up question to continue.)*';
+            }
+            return {
+              answer: content,
+              groundedFacts: params.citations.map((c) => `${c.title}: ${truncateAtBoundary(c.excerpt.replace(/\n+/g, ' '), 200)}`),
+              generatedSuggestions: ['Review the cited course lessons and attempt the practice quiz to verify understanding.'],
+              promptTokens: json.usage?.prompt_tokens || Math.ceil(params.message.length / 4),
+              completionTokens: json.usage?.completion_tokens || Math.ceil(content.length / 4),
+              provider: 'openai-compatible',
               model: env.AI_MODEL,
-              max_tokens: env.AI_MAX_TOKENS,
-              temperature: 0.2,
-              messages: [
-                { role: 'system', content: PROMPT_REGISTRY.TEMPLATES.COURSE_QA.system },
-                {
-                  role: 'user',
-                  content: `Task: ${params.taskType}\nAuthorized Context:\n${contextBlock}\n${params.learnerContext || ''}\n\nQuestion: ${params.message}`,
-                },
-              ],
-            }),
-          });
-          clearTimeout(timer);
-          if (!res.ok) throw new Error(`Provider HTTP ${res.status}`);
-          const json = (await res.json()) as {
-            choices?: Array<{ message?: { content?: string } }>;
-            usage?: { prompt_tokens?: number; completion_tokens?: number };
-          };
-          const content = sanitizeOutputText(json.choices?.[0]?.message?.content || 'No response generated.');
-          return {
-            answer: content,
-            groundedFacts: params.citations.map((c) => `${c.title}: ${c.excerpt.slice(0, 140)}...`),
-            generatedSuggestions: ['Review the cited course lessons and attempt the practice quiz to verify understanding.'],
-            promptTokens: json.usage?.prompt_tokens || Math.ceil(params.message.length / 4),
-            completionTokens: json.usage?.completion_tokens || Math.ceil(content.length / 4),
-            provider: 'openai-compatible',
-            model: env.AI_MODEL,
-            fallbackUsed: false,
-          };
-        } catch (err) {
-          clearTimeout(timer);
-          lastError = err;
-          if (attempt < env.AI_MAX_RETRIES) {
-            await new Promise((r) => setTimeout(r, 300 * Math.pow(2, attempt)));
+              fallbackUsed: false,
+              truncated,
+            };
+          } catch (err) {
+            clearTimeout(timer);
+            lastError = err;
+            if (attempt < env.AI_MAX_RETRIES) {
+              await new Promise((r) => setTimeout(r, 300 * Math.pow(2, attempt)));
+            }
           }
         }
+        throw lastError;
       }
-      throw lastError;
     }
 
-    // Deterministic mock provider (works locally without paid API keys)
+    // Deterministic mock provider (works locally without paid API keys; preserves full sentence/paragraph boundaries)
     const topCitations = params.citations.slice(0, 3);
     const groundedFacts = topCitations.length
-      ? topCitations.map((c) => `From "${c.title}" (${c.sourceType}): ${c.excerpt.slice(0, 160).replace(/\n+/g, ' ')}`)
-      : ['No matching authorized course documents were retrieved for this query.'];
+      ? topCitations.map((c) => `From "${c.title}" (${c.sourceType}): ${truncateAtBoundary(c.excerpt.replace(/\n+/g, ' '), 240)}`)
+      : ['No matching authorized course documents met the relevance threshold for this query.'];
 
     let answer = '';
     let generatedSuggestions: string[] = [];
@@ -98,35 +112,50 @@ class LLMProviderClient {
     switch (params.taskType) {
       case 'SUMMARIZE_LESSON':
         answer = topCitations.length
-          ? `**Lesson Summary (Grounded in "${topCitations[0].title}"):**\n${topCitations[0].excerpt}\n\n**Key Takeaways:** Focus on server-side enforcement, clear boundaries between verified data and generated advice, and completing prerequisite checkpoints.`
-          : 'Please select an enrolled lesson or course to generate a grounded lesson summary.';
+          ? `### Lesson Summary (Grounded in "${topCitations[0].title}")\n\n${topCitations[0].excerpt}\n\n**Key Takeaways:** Focus on server-side enforcement, clear boundaries between verified course records and generated study advice, and completing prerequisite checkpoints.`
+          : 'No matching authorized lesson content was found to summarize. Select an enrolled course or lesson and try again.';
         generatedSuggestions = [
           'Mark the lesson complete once you finish reviewing the attached downloadable resources.',
-          'Test your mastery with 3 self-check questions before moving to the next topic.',
+          'Test your mastery with self-check practice questions before moving to the next topic.',
         ];
         break;
       case 'PRACTICE_QUESTIONS':
-        answer = `**Practice Questions (${topCitations[0]?.title || 'Course Review'}):**\n1. Why must retrieval authorization filter by tenant, role, and active enrollment before passing chunks to an LLM?\n2. How does separating verified system records from generated suggestions reduce hallucination risk?\n3. What happens to core LMS workflows when the AI provider is unavailable?`;
+        answer = topCitations.length
+          ? `### Practice Questions (${topCitations[0].title})\n\n1. Why must retrieval authorization filter by tenant, role, and active enrollment before passing chunks to an LLM?\n2. How does separating verified system records from generated suggestions reduce hallucination risk?\n3. What happens to core LMS workflows when the external LLM provider is unavailable?`
+          : 'No authorized course records matched your topic for generating grounded practice questions. Enroll in a course or ask about an active lesson.';
         generatedSuggestions = [
           'Answer each question in your own words, then cross-check against the lesson markdown.',
           'Proceed to the official course assessment when you score consistently on practice items.',
         ];
         break;
       case 'DRAFT_COURSE_DESCRIPTION':
-        answer = `**Draft Course Description (AI Suggestion):**\nThis structured EduSphere course guides learners through practical architecture, hands-on implementation, rubric-evaluated assignments, and verifiable mastery assessments tailored to "${params.message.slice(0, 120)}".`;
+        answer = `### Draft Course Description (AI Suggestion)\n\nThis structured EduSphere course guides learners through practical architecture, hands-on implementation, rubric-evaluated assignments, and verifiable mastery assessments tailored to "${truncateAtBoundary(params.message, 120)}".`;
         generatedSuggestions = [
           'Review and tailor learning objectives and prerequisites before publishing.',
           'Attach at least one published assessment and rubric-backed assignment.',
         ];
         break;
       default:
-        answer = topCitations.length
-          ? `Based on your authorized EduSphere course materials (**${topCitations.map((c) => c.title).join(', ')}**):\n\n${topCitations[0].excerpt.slice(0, 260)}\n\n*Note: The excerpt above comes from verified course records. Below are generated study suggestions.*`
-          : `I did not find a direct match in your currently authorized course materials for "${params.message.slice(0, 100)}". Enroll in the relevant course or ask a question tied to one of your active lessons.`;
-        generatedSuggestions = [
-          'Use the Personalized Learning Plan Agent to turn your progress gaps into a structured weekly schedule.',
-          'Verify deadlines in your Learner Dashboard and review instructor feedback on recent submissions.',
-        ];
+        if (topCitations.length > 0) {
+          const supportingBlock =
+            topCitations.length > 1
+              ? `\n\n### Related Authorized Sources\n${topCitations
+                  .slice(1)
+                  .map((c) => `- **${c.title}**: ${truncateAtBoundary(c.excerpt.replace(/\n+/g, ' '), 220)}`)
+                  .join('\n')}`
+              : '';
+          answer = `Based on your authorized EduSphere course materials (**${topCitations.map((c) => c.title).join(', ')}**):\n\n${topCitations[0].excerpt}${supportingBlock}\n\n*Verified Course Records are shown above. Generated Study Suggestions are listed separately below.*`;
+          generatedSuggestions = [
+            'Use the Personalized Learning Plan Agent to turn your progress gaps into a structured weekly schedule.',
+            'Verify deadlines in your Learner Dashboard and review instructor feedback on recent submissions.',
+          ];
+        } else {
+          answer = `I could not find reliable, authorized EduSphere course material matching "${truncateAtBoundary(params.message, 100)}".\n\nTo avoid fabricating an answer, no course facts are claimed here. Please ask about topics covered in your enrolled courses or explore the Course Catalog.`;
+          generatedSuggestions = [
+            'Check that you are enrolled in the relevant course in the Course Catalog.',
+            'Rephrase your question using specific terms from your active lessons (e.g., pgvector, RAG grounding, agent checkpoints, or ACID transactions).',
+          ];
+        }
     }
 
     const promptTokens = Math.ceil((params.message.length + 240) / 4);
@@ -140,7 +169,8 @@ class LLMProviderClient {
       completionTokens,
       provider: 'deterministic-mock',
       model: 'edusphere-mock-v1',
-      fallbackUsed: false,
+      fallbackUsed: missingCredentialsFallback,
+      truncated: false,
     };
   }
 }
@@ -178,9 +208,25 @@ export class AIService {
       throw new AppError(400, 'AI_SECURITY_BLOCKED', safety.reason!);
     }
 
-    // Check role permission for instructor/author-only AI tasks
+    // Role permission for instructor/author-only AI tasks
     if (params.taskType === 'DRAFT_COURSE_DESCRIPTION' && !['INSTRUCTOR', 'COURSE_AUTHOR', 'ADMINISTRATOR'].includes(params.role)) {
       throw new AppError(403, 'FORBIDDEN', 'Only instructors, course authors, or administrators can draft course descriptions');
+    }
+
+    // Course-level authorization check when courseId is explicitly requested by non-admin
+    if (params.courseId && params.role !== 'ADMINISTRATOR') {
+      const [enrollment, instructorLink] = await Promise.all([
+        prisma.enrollment.findUnique({
+          where: { userId_courseId: { userId: params.userId, courseId: params.courseId } },
+        }),
+        prisma.courseInstructor.findUnique({
+          where: { courseId_userId: { courseId: params.courseId, userId: params.userId } },
+        }),
+      ]);
+      const authorized = (enrollment && enrollment.status !== 'CANCELLED') || Boolean(instructorLink);
+      if (!authorized) {
+        throw new AppError(403, 'COURSE_ACCESS_DENIED', 'You are not authorized to query AI context for a course you are not enrolled in or assigned to');
+      }
     }
 
     const start = Date.now();
@@ -202,18 +248,18 @@ export class AIService {
         simulateOutage: params.simulateOutage,
       });
     } catch {
-      // Graceful degradation fallback
       llmRes = {
         answer: citations.length
-          ? `The AI model provider is temporarily unavailable. Here is the most relevant verified excerpt from your authorized course content ("${citations[0].title}"):\n\n${citations[0].excerpt}`
+          ? `The AI model provider is temporarily unavailable. Here is the most relevant verified excerpt from your authorized course content (**${citations[0].title}**):\n\n${citations[0].excerpt}`
           : 'The AI model provider is temporarily unavailable. Core EduSphere courses, assessments, and progress tracking continue working normally.',
-        groundedFacts: citations.map((c) => `${c.title}: ${c.excerpt.slice(0, 140)}`),
+        groundedFacts: citations.map((c) => `${c.title}: ${truncateAtBoundary(c.excerpt.replace(/\n+/g, ' '), 200)}`),
         generatedSuggestions: ['Retry AI assistance in a few moments or consult the lesson materials directly.'],
         promptTokens: 0,
         completionTokens: 0,
         provider: 'graceful-fallback',
         model: 'none',
         fallbackUsed: true,
+        truncated: false,
       };
     }
 
@@ -260,6 +306,7 @@ export class AIService {
           provider: llmRes.provider,
           model: llmRes.model,
           fallbackUsed: llmRes.fallbackUsed,
+          truncated: Boolean(llmRes.truncated),
           promptVersion: env.AI_PROMPT_VERSION,
         },
       },

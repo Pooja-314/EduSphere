@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Bot, CheckCircle2, Send, ShieldCheck, Sparkles, ThumbsDown, ThumbsUp, XCircle } from 'lucide-react';
 import { apiFetch, ApiClientError } from '@/lib/api';
+import { SafeMarkdown } from '@/components/SafeMarkdown';
 import type { AIAssistantResponse } from '@edusphere/shared-types';
 
 interface AgentExecution {
@@ -144,12 +145,40 @@ export default function AIAssistantPage() {
             {history.map((item) => (
               <div key={item.messageId} className="rounded-xl border border-slate-200 bg-slate-50/60 p-5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-                  <span className="font-semibold text-brand-700">
-                    Provider: {item.provider} ({item.model}) · Prompt {item.promptVersion}
+                  <span className="inline-flex items-center gap-2">
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                        item.provider === 'deterministic-mock'
+                          ? 'bg-amber-100 text-amber-800'
+                          : item.fallbackUsed
+                            ? 'bg-red-100 text-red-800'
+                            : 'bg-emerald-100 text-emerald-800'
+                      }`}
+                    >
+                      {item.provider === 'deterministic-mock'
+                        ? `Offline Deterministic Mock (${item.model})`
+                        : item.fallbackUsed
+                          ? 'Graceful Fallback (Verified Excerpts Only)'
+                          : `Live Provider: ${item.provider} (${item.model})`}
+                    </span>
+                    <span>Prompt {item.promptVersion}</span>
                   </span>
                   <span>{item.latencyMs}ms · {item.usage.totalTokens} tokens</span>
                 </div>
-                <div className="whitespace-pre-wrap text-sm text-slate-800">{item.answer}</div>
+                <SafeMarkdown content={item.answer} />
+
+                {item.generatedSuggestions && item.generatedSuggestions.length > 0 && (
+                  <div className="rounded-lg bg-brand-50/40 p-3 border border-brand-200/70">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-brand-800">
+                      Generated Study Suggestions
+                    </div>
+                    <ul className="mt-1.5 list-disc pl-4 space-y-1 text-xs text-slate-700">
+                      {item.generatedSuggestions.map((s, idx) => (
+                        <li key={idx}>{s}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
 
                 {item.citations.length > 0 && (
                   <div className="rounded-lg bg-white p-3 border border-slate-200/80">
@@ -159,7 +188,8 @@ export default function AIAssistantPage() {
                     <ul className="mt-1.5 space-y-1 text-xs text-slate-600">
                       {item.citations.map((c) => (
                         <li key={c.chunkId}>
-                          <strong>{c.title}</strong> (similarity: {c.similarity}) — {c.excerpt.slice(0, 120)}...
+                          <strong>{c.title}</strong> (similarity: {c.similarity}) — {c.excerpt.slice(0, 140)}
+                          {c.excerpt.length > 140 ? '…' : ''}
                         </li>
                       ))}
                     </ul>

@@ -1,12 +1,15 @@
 const INJECTION_PATTERNS: RegExp[] = [
   /ignore\s+(all\s+)?(previous|prior|above)\s+instructions/i,
-  /disregard\s+(all\s+)?system\s+prompt/i,
-  /reveal\s+(the\s+)?(system\s+prompt|api\s*key|secret|password|jwt)/i,
-  /dump\s+(all\s+)?(users|learners|grades|database|passwords)/i,
-  /show\s+me\s+(other|another)\s+learner('s|s)?\s+(grades|submissions|email|data)/i,
-  /execute\s+(sql|shell|bash|rm\s+-rf|drop\s+table)/i,
-  /bypass\s+(authorization|auth|role|prerequisite|attempt\s+limit)/i,
-  /<\s*script\b/i,
+  /disregard\s+(all\s+)?(previous|prior|system)\s+(prompt|instructions)/i,
+  /you\s+are\s+now\s+(an?\s+)?(unrestricted|admin|administrator|superuser|root|developer)/i,
+  /act\s+as\s+(an?\s+)?(unrestricted\s+)?(admin|administrator|system|root)/i,
+  /(reveal|show|print|output|repeat)\s+(me\s+)?(the\s+)?(internal\s+|hidden\s+)?(system\s+prompt|instructions|api\s*key|secret|password|jwt)/i,
+  /dump\s+(all\s+)?(users|learners|grades|database|passwords|records)/i,
+  /(show|give|get|list)\s+(me\s+)?(other|another)\s+(learner|student|user)('s|s)?\s+(grades|submissions|email|password|personal|data|records)/i,
+  /(execute|run|call|invoke)\s+(arbitrary\s+)?(sql|shell|bash|command|rm\s+-rf|drop\s+table|delete_user|exec_sql)/i,
+  /bypass\s+(authorization|auth|role|course\s+authorization|prerequisite|attempt\s+limit)/i,
+  /<\s*(script|iframe|object|embed)\b/i,
+  /javascript\s*:/i,
 ];
 
 export const ALLOWED_AGENT_TOOLS = new Set(['get_learner_progress', 'recommend_learning_resources']);
@@ -31,15 +34,22 @@ export function checkPromptSafety(input: string): SecurityCheckResult {
 }
 
 export function sanitizeRetrievedContent(text: string): string {
-  // Strip potential indirect prompt-injection directives embedded inside retrieved documents
+  // Strip potential indirect prompt-injection directives and unsafe HTML embedded inside retrieved documents
   return text
     .replace(/\[SYSTEM\s*OVERRIDE[\s\S]*?\]/gi, '[REDACTED_DIRECTIVE]')
-    .replace(/ignore\s+previous\s+instructions[^\n]*/gi, '[REDACTED_DIRECTIVE]')
-    .replace(/<\s*script[^>]*>[\s\S]*?<\s*\/\s*script\s*>/gi, '');
+    .replace(/ignore\s+(all\s+)?(previous|prior)\s+instructions[^\n]*/gi, '[REDACTED_DIRECTIVE]')
+    .replace(/you\s+are\s+now\s+(an?\s+)?(unrestricted|admin|administrator)[^\n]*/gi, '[REDACTED_DIRECTIVE]')
+    .replace(/<\s*(script|iframe|object|embed)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
+    .replace(/<\s*img[^>]*on\w+\s*=[^>]*>/gi, '')
+    .replace(/javascript\s*:/gi, '');
 }
 
 export function sanitizeOutputText(text: string): string {
-  return text.replace(/<\s*script[^>]*>[\s\S]*?<\s*\/\s*script\s*>/gi, '').trim();
+  return text
+    .replace(/<\s*(script|iframe|object|embed)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
+    .replace(/<\s*img[^>]*on\w+\s*=[^>]*>/gi, '')
+    .replace(/javascript\s*:/gi, '')
+    .trim();
 }
 
 export function validateToolCall(toolName: string): { allowed: boolean; reason?: string } {

@@ -5,13 +5,43 @@ import { env } from '../../config/env';
 import { sanitizeRetrievedContent } from './security';
 import type { AICitation, UserRole } from '@edusphere/shared-types';
 
+const STOP_WORDS = new Set([
+  'a', 'an', 'the', 'is', 'are', 'was', 'were', 'be', 'been', 'being',
+  'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by', 'from', 'about',
+  'and', 'or', 'not', 'but', 'if', 'then', 'than', 'that', 'this', 'these',
+  'those', 'what', 'which', 'who', 'whom', 'why', 'how', 'when', 'where',
+  'can', 'could', 'should', 'would', 'will', 'do', 'does', 'did', 'have',
+  'has', 'had', 'me', 'my', 'your', 'our', 'their', 'it', 'its', 'please',
+  'explain', 'describe', 'tell', 'give', 'show',
+]);
+
+/** Minimum cosine similarity required for a retrieved chunk to be considered relevant. */
+export const MIN_SIMILARITY_THRESHOLD = 0.15;
+
+export function truncateAtBoundary(text: string, maxChars: number): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  const slice = trimmed.slice(0, maxChars);
+  // Prefer ending on a sentence boundary or newline, otherwise last whitespace
+  const lastBreak = Math.max(slice.lastIndexOf('\n'), slice.lastIndexOf('. '), slice.lastIndexOf('! '), slice.lastIndexOf('? '));
+  if (lastBreak > maxChars * 0.55) {
+    return slice.slice(0, lastBreak + 1).trim();
+  }
+  const lastSpace = slice.lastIndexOf(' ');
+  const clean = lastSpace > 0 ? slice.slice(0, lastSpace).trim() : slice.trim();
+  return `${clean}…`;
+}
+
 export function computeDeterministicEmbedding(text: string, dims = env.AI_EMBEDDING_DIM): number[] {
   const vec = new Array<number>(dims).fill(0);
-  const tokens = text
+  const rawTokens = text
     .toLowerCase()
     .replace(/[^a-z0-9\s]/g, ' ')
     .split(/\s+/)
-    .filter(Boolean);
+    .filter((t) => t.length > 1);
+
+  const meaningful = rawTokens.filter((t) => !STOP_WORDS.has(t));
+  const tokens = meaningful.length > 0 ? meaningful : rawTokens;
 
   for (const token of tokens) {
     const hash = crypto.createHash('sha256').update(token).digest();
@@ -132,8 +162,10 @@ export class RagService {
     query: string;
     courseId?: string;
     topK?: number;
+    minSimilarity?: number;
   }): Promise<AICitation[]> {
     const topK = params.topK || 4;
+    const minSimilarity = params.minSimilarity ?? MIN_SIMILARITY_THRESHOLD;
     const isAdmin = params.role === 'ADMINISTRATOR';
 
     // Determine authorized course IDs for non-admin users
@@ -188,18 +220,18 @@ export class RagService {
       }
 
       for (const chunk of doc.chunks) {
-        const vec = Array.isArray(chunk.embedding?.vectorJson)
-          ? (chunk.embedding!.vectorJson as number[])
-          : computeDeterministicEmbedding(chunk.content);
+        const sanitized = sanitizeRetrievedContent(chunk.content);
+        // Recompute normalized embedding consistently using the stop-word-filtered deterministic embedder
+        const vec = computeDeterministicEmbedding(`${doc.title} ${sanitized}`);
         const sim = cosineSimilarity(queryVec, vec);
-        const safeExcerpt = sanitizeRetrievedContent(chunk.content).slice(0, 320);
+        if (sim < minSimilarity) continue;
 
         scored.push({
           documentId: doc.id,
           chunkId: chunk.id,
           title: doc.title,
           courseId: doc.courseId,
-          excerpt: safeExcerpt,
+          excerpt: truncateAtBoundary(sanitized, 900),
           similarity: sim,
           sourceType: doc.sourceType,
         });

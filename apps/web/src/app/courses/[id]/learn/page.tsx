@@ -15,6 +15,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { apiFetch, API_BASE_URL, getAccessToken, ApiClientError } from '@/lib/api';
+import { SafeMarkdown } from '@/components/SafeMarkdown';
 
 interface PlayerLesson {
   id: string;
@@ -246,8 +247,8 @@ export default function LessonPlayerPage({ params }: { params: Promise<{ id: str
                   )}
 
                   {/* Lesson Markdown */}
-                  <div className="mt-6 whitespace-pre-wrap rounded-xl bg-slate-50 p-5 text-sm leading-relaxed text-slate-800 border border-slate-200/70">
-                    {currentLesson.contentMarkdown}
+                  <div className="mt-6 rounded-xl bg-slate-50 p-5 border border-slate-200/70">
+                    <SafeMarkdown content={currentLesson.contentMarkdown || ''} />
                   </div>
 
                   {/* Downloadable Resources */}
@@ -347,8 +348,8 @@ export default function LessonPlayerPage({ params }: { params: Promise<{ id: str
               </button>
             </div>
             {aiReply && (
-              <div className="mt-4 rounded-lg border border-brand-200 bg-brand-50/40 p-4 text-sm text-slate-800 whitespace-pre-wrap">
-                {aiReply.answer}
+              <div className="mt-4 rounded-lg border border-brand-200 bg-brand-50/40 p-4 text-sm text-slate-800">
+                <SafeMarkdown content={aiReply.answer} />
                 {aiReply.citations.length > 0 && (
                   <div className="mt-2 text-xs text-brand-800 font-medium">
                     Sources: {aiReply.citations.map((c) => c.title).join(' · ')}

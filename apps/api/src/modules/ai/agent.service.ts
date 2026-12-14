@@ -234,22 +234,31 @@ export class LearningPlanAgentService {
   }
 
   async decideApproval(executionId: string, userId: string, decision: 'APPROVE' | 'REJECT', comment?: string) {
-    const execution = await prisma.agentExecution.findUnique({
-      where: { id: executionId },
-      include: { approvals: true },
-    });
-    if (!execution) throw new AppError(404, 'EXECUTION_NOT_FOUND', 'Agent execution not found');
-    if (execution.userId !== userId) {
-      throw new AppError(403, 'FORBIDDEN', 'Only the owning learner can approve or reject this agent proposal');
-    }
-    if (execution.status !== 'AWAITING_APPROVAL') {
-      throw new AppError(409, 'INVALID_STATE', `Execution is in state ${execution.status} and cannot be decided again`);
-    }
-
-    const approval = execution.approvals[0];
-    if (!approval) throw new AppError(404, 'APPROVAL_NOT_FOUND', 'Approval record not found');
-
     return prisma.$transaction(async (tx) => {
+      const execution = await tx.agentExecution.findUnique({
+        where: { id: executionId },
+        include: { approvals: true },
+      });
+      if (!execution) throw new AppError(404, 'EXECUTION_NOT_FOUND', 'Agent execution not found');
+      if (execution.userId !== userId) {
+        throw new AppError(403, 'FORBIDDEN', 'Only the owning learner can approve or reject this agent proposal');
+      }
+      if (execution.status !== 'AWAITING_APPROVAL') {
+        throw new AppError(409, 'INVALID_STATE', `Execution is in state ${execution.status} and cannot be decided again`);
+      }
+
+      const approval = execution.approvals[0];
+      if (!approval) throw new AppError(404, 'APPROVAL_NOT_FOUND', 'Approval record not found');
+
+      // Atomic conditional claim under PostgreSQL READ COMMITTED prevents concurrent duplicate approvals
+      const claim = await tx.agentExecution.updateMany({
+        where: { id: executionId, userId, status: 'AWAITING_APPROVAL' },
+        data: { status: decision === 'APPROVE' ? 'APPROVED' : 'REJECTED' },
+      });
+      if (claim.count === 0) {
+        throw new AppError(409, 'INVALID_STATE', 'Execution has already been decided');
+      }
+
       await tx.agentApproval.update({
         where: { id: approval.id },
         data: {
@@ -263,7 +272,16 @@ export class LearningPlanAgentService {
         const rejected = await tx.agentExecution.update({
           where: { id: executionId },
           data: { status: 'REJECTED', currentState: 'REJECTED_BY_USER' },
-          include: { checkpoints: true, approvals: true },
+          include: { checkpoints: { orderBy: { stepNumber: 'asc' } }, approvals: true },
+        });
+        await tx.auditLog.create({
+          data: {
+            actorId: userId,
+            action: 'AGENT_PLAN_REJECTED',
+            resourceType: 'AGENT_EXECUTION',
+            resourceId: executionId,
+            detailsJson: { comment },
+          },
         });
         return { execution: rejected, learningPlan: null };
       }
