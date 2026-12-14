@@ -20,7 +20,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -U edusphere -d edusphere_test"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
@@ -52,10 +52,11 @@ jobs:
       - name: Build shared packages
         run: npm run build:packages
 
-      - name: Enable pgvector, generate Prisma client, push schema & seed
+      - name: Enable pgvector, generate Prisma client, run migrations & seed
         run: |
+          echo "CREATE EXTENSION IF NOT EXISTS vector;" | npx prisma db execute --stdin --schema=prisma/schema.prisma
           npm run prisma:generate
-          npx prisma db push --schema=prisma/schema.prisma
+          npx prisma migrate deploy --schema=prisma/schema.prisma
           npm run prisma:seed
 
       - name: TypeScript typecheck across monorepo

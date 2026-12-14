@@ -7,7 +7,7 @@ dotenv.config({ path: path.resolve(process.cwd(), '../../.env') });
 export const env = {
   NODE_ENV: process.env.NODE_ENV || 'development',
   LOG_LEVEL: process.env.LOG_LEVEL || 'info',
-  API_PORT: Number(process.env.API_PORT || 4000),
+  API_PORT: Number(process.env.PORT || process.env.API_PORT || 4000),
   CORS_ORIGIN: process.env.CORS_ORIGIN || 'http://localhost:3000',
   DATABASE_URL: process.env.DATABASE_URL || 'postgresql://edusphere:edusphere_dev_pass@localhost:5432/edusphere?schema=public',
   REDIS_URL: process.env.REDIS_URL || 'redis://localhost:6379',
