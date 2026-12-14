@@ -1,0 +1,109 @@
+{
+  "info": {
+    "name": "EduSphere Enterprise LMS API Collection",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Complete Postman collection for EduSphere Express API (:4005) and FastAPI Analytics/AI Service (:8005)."
+  },
+  "variable": [
+    { "key": "apiUrl", "value": "http://localhost:4005/api/v1" },
+    { "key": "analyticsUrl", "value": "http://localhost:8005/api/v1" },
+    { "key": "accessToken", "value": "" },
+    { "key": "refreshToken", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "Auth",
+      "item": [
+        {
+          "name": "Login (Learner)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{apiUrl}}/auth/login",
+            "body": { "mode": "raw", "raw": "{\"email\":\"learner@edusphere.edu\",\"password\":\"Learner123!\"}" }
+          }
+        },
+        {
+          "name": "Refresh Token Rotation",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "url": "{{apiUrl}}/auth/refresh",
+            "body": { "mode": "raw", "raw": "{\"refreshToken\":\"{{refreshToken}}\"}" }
+          }
+        },
+        {
+          "name": "Get Current User",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": "{{apiUrl}}/auth/me"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Courses & Learning Engine",
+      "item": [
+        {
+          "name": "List Course Catalog",
+          "request": { "method": "GET", "url": "{{apiUrl}}/courses?page=1&limit=12" }
+        },
+        {
+          "name": "Verify Certificate (Public)",
+          "request": { "method": "GET", "url": "{{apiUrl}}/certificates/verify/EDUSPHERE-CERT-2026-FS001" }
+        },
+        {
+          "name": "Learner Dashboard",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": "{{apiUrl}}/analytics/learner/dashboard"
+          }
+        }
+      ]
+    },
+    {
+      "name": "AI Assistant & Bounded Agent",
+      "item": [
+        {
+          "name": "Grounded RAG Chat",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": "{{apiUrl}}/ai/chat",
+            "body": { "mode": "raw", "raw": "{\"taskType\":\"COURSE_QA\",\"message\":\"Explain pgvector retrieval authorization\"}" }
+          }
+        },
+        {
+          "name": "Start Learning Plan Agent",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "url": "{{apiUrl}}/ai/agent/learning-plan",
+            "body": { "mode": "raw", "raw": "{\"goal\":\"Complete RAG module and pass quiz\",\"weeklyHours\":6,\"idempotencyKey\":\"postman-plan-001\"}" }
+          }
+        }
+      ]
+    },
+    {
+      "name": "FastAPI Analytics & Grading Service",
+      "item": [
+        {
+          "name": "Health Check",
+          "request": { "method": "GET", "url": "http://localhost:8005/health" }
+        },
+        {
+          "name": "List MCP-Compatible Agent Tools",
+          "request": { "method": "GET", "url": "{{analyticsUrl}}/mcp/tools" }
+        }
+      ]
+    }
+  ]
+}

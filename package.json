@@ -1,0 +1,44 @@
+{
+  "name": "edusphere",
+  "version": "1.0.0",
+  "private": true,
+  "description": "EduSphere — Enterprise-Grade AI-Powered Learning Management System",
+  "workspaces": [
+    "packages/*",
+    "apps/api",
+    "apps/web"
+  ],
+  "scripts": {
+    "dev:api": "npm run dev --workspace=@edusphere/api",
+    "dev:worker": "npm run dev:worker --workspace=@edusphere/api",
+    "dev:web": "npm run dev --workspace=@edusphere/web",
+    "build": "npm run build --workspace=@edusphere/shared-types && npm run build --workspace=@edusphere/validation && npm run build --workspace=@edusphere/shared-config && npm run build --workspace=@edusphere/api && npm run build --workspace=@edusphere/web",
+    "build:packages": "npm run build --workspace=@edusphere/shared-types && npm run build --workspace=@edusphere/validation && npm run build --workspace=@edusphere/shared-config",
+    "typecheck": "npm run typecheck --workspace=@edusphere/shared-types && npm run typecheck --workspace=@edusphere/validation && npm run typecheck --workspace=@edusphere/shared-config && npm run typecheck --workspace=@edusphere/api && npm run typecheck --workspace=@edusphere/web",
+    "lint": "npm run lint --workspace=@edusphere/api && npm run lint --workspace=@edusphere/web",
+    "test:api": "npm run test --workspace=@edusphere/api",
+    "test:web": "npm run test --workspace=@edusphere/web",
+    "test:e2e": "npx playwright test",
+    "prisma:generate": "npx prisma generate --schema=prisma/schema.prisma",
+    "prisma:migrate": "npx prisma migrate deploy --schema=prisma/schema.prisma",
+    "prisma:migrate:dev": "npx prisma migrate dev --schema=prisma/schema.prisma",
+    "prisma:seed": "npx tsx prisma/seed.ts",
+    "db:setup": "npm run prisma:generate && npm run prisma:migrate && npm run prisma:seed",
+    "docker:up": "docker compose up -d --build",
+    "docker:down": "docker compose down",
+    "docker:infra": "docker compose up -d postgres redis minio"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.50.0",
+    "prisma": "^6.4.1",
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.3"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.4.1",
+    "bcryptjs": "^2.4.3"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

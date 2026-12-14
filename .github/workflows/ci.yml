@@ -1,0 +1,98 @@
+name: EduSphere CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  quality-and-tests:
+    name: Typecheck, Lint, API & Web Tests, AI Eval Gates
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: edusphere
+          POSTGRES_PASSWORD: edusphere_ci_password
+          POSTGRES_DB: edusphere_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+
+    env:
+      DATABASE_URL: postgresql://edusphere:edusphere_ci_password@localhost:5432/edusphere_test?schema=public
+      REDIS_URL: redis://localhost:6379
+      AI_PROVIDER: mock
+      AI_ENABLED: "true"
+      JWT_ACCESS_SECRET: ci-access-secret-min-32-chars-edusphere
+      JWT_REFRESH_SECRET: ci-refresh-secret-min-32-chars-edusphere
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install workspace dependencies
+        run: npm ci
+
+      - name: Build shared packages
+        run: npm run build:packages
+
+      - name: Enable pgvector, generate Prisma client, push schema & seed
+        run: |
+          npm run prisma:generate
+          npx prisma db push --schema=prisma/schema.prisma
+          npm run prisma:seed
+
+      - name: TypeScript typecheck across monorepo
+        run: npm run typecheck
+
+      - name: Run Express API, security & AI evaluation tests
+        run: npm run test:api
+
+      - name: Run Next.js frontend unit & component tests
+        run: npm run test:web
+
+      - name: Build API and Web production bundles
+        run: npm run build
+
+  python-analytics-service:
+    name: FastAPI Grading, Analytics & AI Pipeline Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install FastAPI dependencies
+        run: pip install -r apps/analytics-service/requirements.txt
+      - name: Run Pytest suite (grading, analytics, RAG isolation, agent graph)
+        working-directory: apps/analytics-service
+        run: pytest -v
+
+  docker-image-builds:
+    name: Verify Docker Image Builds
+    runs-on: ubuntu-latest
+    needs: [quality-and-tests, python-analytics-service]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build API Docker image
+        run: docker build -f infrastructure/docker/Dockerfile.api -t edusphere-api:ci .
+      - name: Build Analytics FastAPI Docker image
+        run: docker build -f infrastructure/docker/Dockerfile.analytics -t edusphere-analytics:ci .
+      - name: Build Web Docker image
+        run: docker build -f infrastructure/docker/Dockerfile.web -t edusphere-web:ci .

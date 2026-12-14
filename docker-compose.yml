@@ -1,0 +1,148 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: edusphere-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-edusphere}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-edusphere_dev_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-edusphere}
+    ports:
+      - "${POSTGRES_HOST_PORT:-5435}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infrastructure/docker/postgres-init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    networks:
+      - edusphere_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-edusphere} -d ${POSTGRES_DB:-edusphere}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: edusphere-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    ports:
+      - "${REDIS_HOST_PORT:-6385}:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - edusphere_internal
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  minio:
+    image: pgsty/minio:latest
+    container_name: edusphere-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-minioadmin123}
+    ports:
+      - "${S3_HOST_PORT:-9005}:9000"
+      - "${S3_CONSOLE_HOST_PORT:-9006}:9001"
+    volumes:
+      - minio_data:/data
+    networks:
+      - edusphere_internal
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  analytics-service:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.analytics
+    container_name: edusphere-analytics
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "${ANALYTICS_HOST_PORT:-8005}:8000"
+    networks:
+      - edusphere_internal
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.api
+    container_name: edusphere-api
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-edusphere}:${POSTGRES_PASSWORD:-edusphere_dev_pass}@postgres:5432/${POSTGRES_DB:-edusphere}?schema=public
+      REDIS_URL: redis://redis:6379
+      S3_ENDPOINT: http://minio:9000
+      ANALYTICS_SERVICE_URL: http://analytics-service:8000
+    ports:
+      - "${API_HOST_PORT:-4005}:4000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - edusphere_internal
+      - edusphere_edge
+
+  worker:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.api
+    container_name: edusphere-worker
+    restart: unless-stopped
+    command: ["node", "apps/api/dist/jobs/worker.js"]
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-edusphere}:${POSTGRES_PASSWORD:-edusphere_dev_pass}@postgres:5432/${POSTGRES_DB:-edusphere}?schema=public
+      REDIS_URL: redis://redis:6379
+      S3_ENDPOINT: http://minio:9000
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - edusphere_internal
+
+  web:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.web
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:4000/api/v1}
+    container_name: edusphere-web
+    restart: unless-stopped
+    ports:
+      - "${WEB_HOST_PORT:-3005}:3000"
+    depends_on:
+      - api
+    networks:
+      - edusphere_edge
+
+networks:
+  edusphere_internal:
+    driver: bridge
+  edusphere_edge:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:

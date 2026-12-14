@@ -1,0 +1,45 @@
+import dotenv from 'dotenv';
+import path from 'path';
+
+dotenv.config({ path: path.resolve(process.cwd(), '.env') });
+dotenv.config({ path: path.resolve(process.cwd(), '../../.env') });
+
+export const env = {
+  NODE_ENV: process.env.NODE_ENV || 'development',
+  LOG_LEVEL: process.env.LOG_LEVEL || 'info',
+  API_PORT: Number(process.env.API_PORT || 4000),
+  CORS_ORIGIN: process.env.CORS_ORIGIN || 'http://localhost:3000',
+  DATABASE_URL: process.env.DATABASE_URL || 'postgresql://edusphere:edusphere_dev_pass@localhost:5432/edusphere?schema=public',
+  REDIS_URL: process.env.REDIS_URL || 'redis://localhost:6379',
+  ANALYTICS_SERVICE_URL: process.env.ANALYTICS_SERVICE_URL || 'http://localhost:8000',
+  INTERNAL_SERVICE_SECRET: process.env.INTERNAL_SERVICE_SECRET || 'edusphere-dev-internal-secret-key-2026',
+  JWT_ACCESS_SECRET: process.env.JWT_ACCESS_SECRET || 'edusphere-dev-access-jwt-secret-key-min32chars-2026',
+  JWT_REFRESH_SECRET: process.env.JWT_REFRESH_SECRET || 'edusphere-dev-refresh-jwt-secret-key-min32chars-2026',
+  JWT_ACCESS_EXPIRES_IN: process.env.JWT_ACCESS_EXPIRES_IN || '15m',
+  JWT_REFRESH_EXPIRES_IN: process.env.JWT_REFRESH_EXPIRES_IN || '7d',
+  S3_ENDPOINT: process.env.S3_ENDPOINT || 'http://localhost:9000',
+  S3_REGION: process.env.S3_REGION || 'us-east-1',
+  S3_BUCKET: process.env.S3_BUCKET || 'edusphere-assets',
+  S3_ACCESS_KEY: process.env.S3_ACCESS_KEY || 'minioadmin',
+  S3_SECRET_KEY: process.env.S3_SECRET_KEY || 'minioadmin123',
+  S3_USE_MOCK: process.env.S3_USE_MOCK === 'true',
+  VIDEO_PROVIDER: process.env.VIDEO_PROVIDER || 'mock',
+  EMAIL_PROVIDER: process.env.EMAIL_PROVIDER || 'mock',
+  CALENDAR_PROVIDER: process.env.CALENDAR_PROVIDER || 'mock',
+  PAYMENT_PROVIDER: process.env.PAYMENT_PROVIDER || 'sandbox',
+  PAYMENT_WEBHOOK_SECRET: process.env.PAYMENT_WEBHOOK_SECRET || 'whsec_edusphere_sandbox_secret',
+  AI_ENABLED: process.env.AI_ENABLED !== 'false',
+  AI_PROVIDER: process.env.AI_PROVIDER || 'mock',
+  AI_API_BASE_URL: process.env.AI_API_BASE_URL || 'https://api.openai.com/v1',
+  AI_API_KEY: process.env.AI_API_KEY || '',
+  AI_MODEL: process.env.AI_MODEL || 'gpt-4o-mini',
+  AI_EMBEDDING_MODEL: process.env.AI_EMBEDDING_MODEL || 'text-embedding-3-small',
+  AI_EMBEDDING_DIM: Number(process.env.AI_EMBEDDING_DIM || 64),
+  AI_TIMEOUT_MS: Number(process.env.AI_TIMEOUT_MS || 15000),
+  AI_MAX_RETRIES: Number(process.env.AI_MAX_RETRIES || 2),
+  AI_MAX_TOKENS: Number(process.env.AI_MAX_TOKENS || 1024),
+  AI_RATE_LIMIT_PER_MIN: Number(process.env.AI_RATE_LIMIT_PER_MIN || 30),
+  AI_AGENT_MAX_STEPS: Number(process.env.AI_AGENT_MAX_STEPS || 6),
+  AI_PROMPT_VERSION: process.env.AI_PROMPT_VERSION || 'v1.0.0',
+  AI_COST_ALERT_THRESHOLD_USD: Number(process.env.AI_COST_ALERT_THRESHOLD_USD || 25),
+};
