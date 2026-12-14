@@ -62,7 +62,14 @@ See [docs/architecture/architecture-diagrams.md](docs/architecture/architecture-
 1. **Configure Environment**:
    ```bash
    cp .env.example .env
+   cp apps/web/.env.example apps/web/.env.local
    ```
+   Per-service environment templates are provided for cloud & local parity:
+   - Root Docker/Monorepo: [`.env.example`](.env.example)
+   - Express API & Worker: [`apps/api/.env.example`](apps/api/.env.example)
+   - Next.js Web Portal: [`apps/web/.env.example`](apps/web/.env.example)
+   - FastAPI Analytics & AI Service: [`apps/analytics-service/.env.example`](apps/analytics-service/.env.example)
+
    *(Default local ports are mapped to `5435` Postgres, `6385` Redis, `9005` MinIO, `4005` API, `8005` FastAPI, `3005` Web to avoid conflicts with other local services.)*
 
 2. **Start Infrastructure (PostgreSQL + pgvector, Redis, MinIO)**:
@@ -147,6 +154,14 @@ npm run test:e2e
 - **OpenAPI JSON (Express API)**: `http://localhost:4005/api/openapi.json`
 - **FastAPI OpenAPI Docs**: `http://localhost:8005/docs`
 - **Postman Collection**: [docs/api/postman-collection.json](docs/api/postman-collection.json)
+
+---
+
+## Cloud Deployment & QA Documentation
+
+- **Zero-Cost Cloud Deployment Guide** (Vercel + Render + Neon `pgvector` + Upstash Redis + Cloudflare R2): [docs/operations/zero-cost-cloud-deployment.md](docs/operations/zero-cost-cloud-deployment.md)
+- **Production Operations, Nginx HTTPS & Backups**: [docs/operations/deployment-and-observability.md](docs/operations/deployment-and-observability.md)
+- **Complete QA Audit Report & Evidence**: [docs/qa/final-qa-audit-report.md](docs/qa/final-qa-audit-report.md)
 
 ---
 

@@ -20,12 +20,28 @@ build/
 out/
 *.tsbuildinfo
 
-# Environment & Secrets
+# Environment & Secrets (allow .env.example templates only)
 .env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
+.env.*
+!.env.example
+!**/.env.example
+
+# Private Certificates & Keys
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+
+# Local Uploads, Storage & Database Dumps
+.local-storage/
+backups/
+*.sql.gz
+*.dump
+*.bak
+
+# Local Assessment Handbook (keep on disk, exclude from Git push)
+*-edusphere-project-assessment.docx
 
 # Logs & Coverage
 logs/
