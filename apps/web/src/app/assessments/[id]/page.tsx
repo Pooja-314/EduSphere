@@ -1,10 +1,19 @@
 'use client';
 
-import { use, useState } from 'react';
+import { use, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, Clock, ShieldCheck, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Clock, ShieldCheck, XCircle } from 'lucide-react';
 import { apiFetch, ApiClientError } from '@/lib/api';
+
+interface AttemptSummary {
+  id: string;
+  attemptNumber: number;
+  status: string;
+  scorePercent: number | null;
+  passed: boolean | null;
+  expiresAt: string;
+}
 
 interface AssessmentDetail {
   id: string;
@@ -15,7 +24,7 @@ interface AssessmentDetail {
   maxAttempts: number;
   passingScorePercent: number;
   attemptsRemaining: number;
-  attempts: Array<{ id: string; attemptNumber: number; status: string; scorePercent: number | null; passed: boolean | null }>;
+  attempts: AttemptSummary[];
   questions: Array<{
     id: string;
     prompt: string;
@@ -25,15 +34,36 @@ interface AssessmentDetail {
   }>;
 }
 
+interface GradingResult {
+  attempt: { score: number; maxScore: number; scorePercent: number; passed: boolean };
+  results: Array<{
+    questionId: string;
+    prompt: string;
+    isCorrect: boolean;
+    pointsAwarded: number;
+    maxPoints: number;
+    explanation: string | null;
+    selectedOptionIds?: string[];
+    selectedOptionTexts?: string[];
+  }>;
+}
+
+function formatCountdown(secondsLeft: number): string {
+  const safe = Math.max(0, secondsLeft);
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
 export default function AssessmentPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const queryClient = useQueryClient();
   const [activeAttemptId, setActiveAttemptId] = useState<string | null>(null);
+  const [activeExpiresAt, setActiveExpiresAt] = useState<string | null>(null);
+  const [secondsLeft, setSecondsLeft] = useState<number | null>(null);
   const [answers, setAnswers] = useState<Record<string, string[]>>({});
-  const [result, setResult] = useState<{
-    attempt: { score: number; maxScore: number; scorePercent: number; passed: boolean };
-    results: Array<{ questionId: string; prompt: string; isCorrect: boolean; pointsAwarded: number; maxPoints: number; explanation: string | null }>;
-  } | null>(null);
+  const [confirmingSubmit, setConfirmingSubmit] = useState(false);
+  const [result, setResult] = useState<GradingResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const { data: assessment, isLoading } = useQuery({
@@ -41,19 +71,60 @@ export default function AssessmentPage({ params }: { params: Promise<{ id: strin
     queryFn: () => apiFetch<AssessmentDetail>(`/assessments/${id}`),
   });
 
+  // Restore any active, non-expired IN_PROGRESS attempt on page load or refresh
+  useEffect(() => {
+    if (!assessment || activeAttemptId || result) return;
+    const now = Date.now();
+    const active = assessment.attempts.find(
+      (a) => a.status === 'IN_PROGRESS' && new Date(a.expiresAt).getTime() > now
+    );
+    if (active) {
+      setActiveAttemptId(active.id);
+      setActiveExpiresAt(active.expiresAt);
+    }
+  }, [assessment, activeAttemptId, result]);
+
+  // Live countdown timer synced to server expiresAt
+  useEffect(() => {
+    if (!activeExpiresAt || !activeAttemptId) {
+      setSecondsLeft(null);
+      return;
+    }
+    const update = () => {
+      const diffSecs = Math.ceil((new Date(activeExpiresAt).getTime() - Date.now()) / 1000);
+      setSecondsLeft(Math.max(0, diffSecs));
+      if (diffSecs <= 0) {
+        setConfirmingSubmit(false);
+        queryClient.invalidateQueries({ queryKey: ['assessment', id] });
+      }
+    };
+    update();
+    const timer = setInterval(update, 1000);
+    return () => clearInterval(timer);
+  }, [activeExpiresAt, activeAttemptId, id, queryClient]);
+
+  const isExpired = secondsLeft !== null && secondsLeft <= 0;
+
   const startMutation = useMutation({
-    mutationFn: () => apiFetch<{ id: string }>(`/assessments/${id}/attempts`, { method: 'POST' }),
+    mutationFn: () => apiFetch<AttemptSummary>(`/assessments/${id}/attempts`, { method: 'POST' }),
     onSuccess: (attempt) => {
       setError(null);
       setResult(null);
+      setConfirmingSubmit(false);
+      // Reset answer selections only when starting a genuinely new attempt
+      if (attempt.id !== activeAttemptId) {
+        setAnswers({});
+      }
       setActiveAttemptId(attempt.id);
+      setActiveExpiresAt(attempt.expiresAt);
+      queryClient.invalidateQueries({ queryKey: ['assessment', id] });
     },
     onError: (err) => setError(err instanceof ApiClientError ? err.message : 'Unable to start attempt'),
   });
 
   const submitMutation = useMutation({
     mutationFn: () =>
-      apiFetch<typeof result>(`/assessments/attempts/${activeAttemptId}/submit`, {
+      apiFetch<GradingResult>(`/assessments/attempts/${activeAttemptId}/submit`, {
         method: 'POST',
         body: JSON.stringify({
           answers: Object.entries(answers).map(([questionId, selectedOptionIds]) => ({
@@ -65,9 +136,20 @@ export default function AssessmentPage({ params }: { params: Promise<{ id: strin
     onSuccess: (res) => {
       setResult(res);
       setActiveAttemptId(null);
+      setActiveExpiresAt(null);
+      setConfirmingSubmit(false);
+      setError(null);
       queryClient.invalidateQueries({ queryKey: ['assessment', id] });
     },
-    onError: (err) => setError(err instanceof ApiClientError ? err.message : 'Submission failed'),
+    onError: (err) => {
+      setConfirmingSubmit(false);
+      if (err instanceof ApiClientError && err.code === 'ATTEMPT_EXPIRED') {
+        setActiveAttemptId(null);
+        setActiveExpiresAt(null);
+        queryClient.invalidateQueries({ queryKey: ['assessment', id] });
+      }
+      setError(err instanceof ApiClientError ? err.message : 'Submission failed');
+    },
   });
 
   if (isLoading) return <div className="mx-auto max-w-4xl p-8 text-slate-500">Loading assessment...</div>;
@@ -86,6 +168,8 @@ export default function AssessmentPage({ params }: { params: Promise<{ id: strin
     });
   };
 
+  const answeredCount = assessment.questions.filter((q) => (answers[q.id] || []).length > 0).length;
+
   return (
     <div className="mx-auto max-w-4xl px-4 py-10">
       <Link href={`/courses/${assessment.courseId}/learn`} className="text-xs font-medium text-brand-700 hover:underline">
@@ -98,17 +182,31 @@ export default function AssessmentPage({ params }: { params: Promise<{ id: strin
             <h1 className="text-2xl font-bold text-navy-900">{assessment.title}</h1>
             {assessment.description && <p className="mt-1 text-sm text-slate-600">{assessment.description}</p>}
           </div>
-          <div className="flex gap-3 text-xs text-slate-600">
-            <span className="rounded-lg bg-slate-100 px-3 py-1.5 font-semibold inline-flex items-center gap-1">
-              <Clock className="h-3.5 w-3.5" /> {assessment.timeLimitMinutes} min
-            </span>
+          <div className="flex flex-wrap gap-3 text-xs text-slate-600">
+            {activeAttemptId && secondsLeft !== null ? (
+              <span
+                className={`rounded-lg px-3 py-1.5 font-mono font-bold inline-flex items-center gap-1.5 ${
+                  isExpired
+                    ? 'bg-red-100 text-red-800'
+                    : secondsLeft <= 120
+                      ? 'bg-amber-100 text-amber-800'
+                      : 'bg-navy-900 text-white'
+                }`}
+              >
+                <Clock className="h-3.5 w-3.5" /> {isExpired ? 'EXPIRED' : formatCountdown(secondsLeft)}
+              </span>
+            ) : (
+              <span className="rounded-lg bg-slate-100 px-3 py-1.5 font-semibold inline-flex items-center gap-1">
+                <Clock className="h-3.5 w-3.5" /> {assessment.timeLimitMinutes} min
+              </span>
+            )}
             <span className="rounded-lg bg-brand-50 px-3 py-1.5 font-semibold text-brand-800">
               Attempts Left: {assessment.attemptsRemaining}/{assessment.maxAttempts}
             </span>
           </div>
         </div>
 
-        {error && <div className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</div>}
+        {error && <div role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</div>}
 
         {!activeAttemptId && !result && (
           <div className="mt-6 flex items-center justify-between border-t border-slate-100 pt-5">
@@ -129,6 +227,15 @@ export default function AssessmentPage({ params }: { params: Promise<{ id: strin
 
         {activeAttemptId && (
           <div className="mt-6 space-y-6 border-t border-slate-100 pt-6">
+            {isExpired && (
+              <div role="alert" className="flex items-center gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+                <AlertTriangle className="h-5 w-5 shrink-0" />
+                <div>
+                  <strong>Time Expired.</strong> This attempt can no longer be submitted. Start a new attempt if attempts remain.
+                </div>
+              </div>
+            )}
+
             {assessment.questions.map((q, idx) => (
               <div key={q.id} className="rounded-xl border border-slate-200 p-5">
                 <div className="flex items-center justify-between">
@@ -152,6 +259,7 @@ export default function AssessmentPage({ params }: { params: Promise<{ id: strin
                           type={q.type === 'MULTI_SELECT' ? 'checkbox' : 'radio'}
                           name={q.id}
                           checked={checked}
+                          disabled={isExpired || submitMutation.isPending}
                           onChange={() => toggleOption(q.id, opt.id, q.type)}
                           className="h-4 w-4 text-brand-600"
                         />
@@ -163,15 +271,42 @@ export default function AssessmentPage({ params }: { params: Promise<{ id: strin
               </div>
             ))}
 
-            <div className="flex justify-end">
-              <button
-                type="button"
-                disabled={submitMutation.isPending}
-                onClick={() => submitMutation.mutate()}
-                className="btn-primary !px-6"
-              >
-                {submitMutation.isPending ? 'Grading...' : 'Submit Assessment for Grading'}
-              </button>
+            {/* Submission Confirmation & Duplicate-Click Protection */}
+            <div className="flex flex-col items-end gap-3">
+              {confirmingSubmit ? (
+                <div className="w-full rounded-xl border border-amber-200 bg-amber-50 p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-sm text-amber-900">
+                    You have answered <strong>{answeredCount}/{assessment.questions.length}</strong> questions. Once submitted, this attempt cannot be modified.
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={submitMutation.isPending}
+                      onClick={() => setConfirmingSubmit(false)}
+                      className="btn-secondary !py-1.5 text-xs"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={submitMutation.isPending || isExpired}
+                      onClick={() => submitMutation.mutate()}
+                      className="btn-primary !py-1.5 text-xs"
+                    >
+                      {submitMutation.isPending ? 'Grading...' : 'Confirm & Submit'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={submitMutation.isPending || isExpired}
+                  onClick={() => setConfirmingSubmit(true)}
+                  className="btn-primary !px-6"
+                >
+                  {isExpired ? 'Attempt Expired' : 'Submit Assessment for Grading'}
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -179,7 +314,7 @@ export default function AssessmentPage({ params }: { params: Promise<{ id: strin
         {result && (
           <div className="mt-6 space-y-4 border-t border-slate-100 pt-6">
             <div
-              className={`rounded-xl p-5 ${
+              className={`rounded-xl p-5 flex flex-wrap items-center justify-between gap-3 ${
                 result.attempt.passed ? 'bg-emerald-50 border border-emerald-200' : 'bg-amber-50 border border-amber-200'
               }`}
             >
@@ -187,6 +322,16 @@ export default function AssessmentPage({ params }: { params: Promise<{ id: strin
                 Score: {result.attempt.score}/{result.attempt.maxScore} ({result.attempt.scorePercent}%) —{' '}
                 {result.attempt.passed ? 'PASSED' : 'NOT PASSED'}
               </div>
+              {assessment.attemptsRemaining > 0 && !result.attempt.passed && (
+                <button
+                  type="button"
+                  disabled={startMutation.isPending}
+                  onClick={() => startMutation.mutate()}
+                  className="btn-primary !py-1.5 !px-3 text-xs"
+                >
+                  Start New Attempt
+                </button>
+              )}
             </div>
             {result.results.map((r, i) => (
               <div key={r.questionId} className="rounded-lg border border-slate-200 p-4 text-sm">
@@ -196,6 +341,12 @@ export default function AssessmentPage({ params }: { params: Promise<{ id: strin
                     Q{i + 1}: {r.prompt}
                   </span>
                   <span>{r.pointsAwarded}/{r.maxPoints} pts</span>
+                </div>
+                <div className="mt-2 rounded bg-slate-50 px-3 py-2 text-xs text-slate-700">
+                  <span className="font-semibold text-slate-500">Your selection: </span>
+                  {r.selectedOptionTexts && r.selectedOptionTexts.length > 0
+                    ? r.selectedOptionTexts.join(' · ')
+                    : 'No option selected'}
                 </div>
                 {r.explanation && <p className="mt-2 text-xs text-slate-600">{r.explanation}</p>}
               </div>

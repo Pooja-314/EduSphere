@@ -3,6 +3,12 @@ import { AppError, computeLetterGrade } from '../../utils/errors';
 import { verifyCourseManagePermission } from '../../middleware/auth';
 import type { UserRole } from '@edusphere/shared-types';
 
+/**
+ * Small server-side grace window (5 seconds) to absorb network transit latency
+ * when a learner submits right as their attempt timer reaches zero.
+ */
+const SUBMISSION_EXPIRATION_GRACE_MS = 5_000;
+
 export class AssessmentsService {
   async createAssessment(
     userId: string,
@@ -85,7 +91,14 @@ export class AssessmentsService {
         course: { select: { id: true, title: true } },
         questions: {
           orderBy: { orderIndex: 'asc' },
-          include: {
+          select: {
+            id: true,
+            assessmentId: true,
+            prompt: true,
+            type: true,
+            points: true,
+            orderIndex: true,
+            ...(isStaff ? { explanation: true } : {}),
             options: {
               orderBy: { orderIndex: 'asc' },
               select: {
@@ -133,7 +146,8 @@ export class AssessmentsService {
       if (assessment.status !== 'PUBLISHED') {
         throw new AppError(400, 'ASSESSMENT_CLOSED', 'Assessment is not open for attempts');
       }
-      if (assessment.dueAt && assessment.dueAt < new Date()) {
+      const now = new Date();
+      if (assessment.dueAt && assessment.dueAt < now) {
         throw new AppError(400, 'ASSESSMENT_DEADLINE_PASSED', 'Assessment deadline has passed');
       }
 
@@ -144,13 +158,24 @@ export class AssessmentsService {
         throw new AppError(403, 'NOT_ENROLLED', 'Active course enrollment is required to take this assessment');
       }
 
+      // Transition any previously timed-out IN_PROGRESS attempts to EXPIRED
+      await tx.assessmentAttempt.updateMany({
+        where: {
+          assessmentId,
+          userId,
+          status: 'IN_PROGRESS',
+          expiresAt: { lte: now },
+        },
+        data: { status: 'EXPIRED' },
+      });
+
       const existingAttempts = await tx.assessmentAttempt.findMany({
         where: { assessmentId, userId },
         orderBy: { attemptNumber: 'desc' },
       });
 
-      // Prevent duplicate concurrent active attempts
-      const active = existingAttempts.find((a) => a.status === 'IN_PROGRESS' && a.expiresAt > new Date());
+      // Return an existing non-expired IN_PROGRESS attempt (prevents duplicate active attempts & enables recovery)
+      const active = existingAttempts.find((a) => a.status === 'IN_PROGRESS' && a.expiresAt > now);
       if (active) {
         return active;
       }
@@ -160,7 +185,7 @@ export class AssessmentsService {
       }
 
       const nextAttemptNumber = (existingAttempts[0]?.attemptNumber || 0) + 1;
-      const expiresAt = new Date(Date.now() + assessment.timeLimitMinutes * 60 * 1000);
+      const expiresAt = new Date(now.getTime() + assessment.timeLimitMinutes * 60 * 1000);
 
       return tx.assessmentAttempt.create({
         data: {
@@ -179,13 +204,16 @@ export class AssessmentsService {
     userId: string,
     answers: Array<{ questionId: string; selectedOptionIds: string[] }>
   ) {
-    return prisma.$transaction(async (tx) => {
+    const outcome = await prisma.$transaction(async (tx) => {
       const attempt = await tx.assessmentAttempt.findUnique({
         where: { id: attemptId },
         include: {
           assessment: {
             include: {
-              questions: { include: { options: true } },
+              questions: {
+                orderBy: { orderIndex: 'asc' },
+                include: { options: { orderBy: { orderIndex: 'asc' } } },
+              },
             },
           },
         },
@@ -195,11 +223,73 @@ export class AssessmentsService {
       if (attempt.userId !== userId) {
         throw new AppError(403, 'FORBIDDEN', 'You can only submit your own assessment attempt');
       }
+      if (attempt.status === 'EXPIRED') {
+        throw new AppError(400, 'ATTEMPT_EXPIRED', 'This assessment attempt has expired and can no longer be submitted');
+      }
       if (attempt.status !== 'IN_PROGRESS') {
         throw new AppError(409, 'ATTEMPT_ALREADY_SUBMITTED', 'This assessment attempt has already been submitted');
       }
 
-      const answerMap = new Map(answers.map((a) => [a.questionId, a.selectedOptionIds]));
+      // Server-side expiration enforcement (with small network grace window)
+      const now = new Date();
+      if (now.getTime() > attempt.expiresAt.getTime() + SUBMISSION_EXPIRATION_GRACE_MS) {
+        const expiredUpdate = await tx.assessmentAttempt.updateMany({
+          where: { id: attemptId, userId, status: 'IN_PROGRESS' },
+          data: { status: 'EXPIRED' },
+        });
+        // Commit the EXPIRED status transition by returning a sentinel rather than throwing inside the tx
+        return { kind: 'EXPIRED' as const, transitioned: expiredUpdate.count > 0 };
+      }
+
+      // Validate submitted answer payload before claiming the attempt
+      const questionMap = new Map(attempt.assessment.questions.map((q) => [q.id, q]));
+      const seenQuestionIds = new Set<string>();
+      const normalizedAnswers = new Map<string, string[]>();
+
+      for (const ans of answers) {
+        if (seenQuestionIds.has(ans.questionId)) {
+          throw new AppError(400, 'DUPLICATE_QUESTION_ANSWER', `Duplicate answer entry for question ${ans.questionId}`);
+        }
+        seenQuestionIds.add(ans.questionId);
+
+        const question = questionMap.get(ans.questionId);
+        if (!question) {
+          throw new AppError(400, 'INVALID_QUESTION_ID', `Question ${ans.questionId} does not belong to this assessment`);
+        }
+
+        const validOptionIds = new Set(question.options.map((o) => o.id));
+        const uniqueSelected = Array.from(new Set(ans.selectedOptionIds));
+
+        for (const optId of uniqueSelected) {
+          if (!validOptionIds.has(optId)) {
+            throw new AppError(
+              400,
+              'INVALID_OPTION_ID',
+              `Option ${optId} does not belong to question ${question.id}`
+            );
+          }
+        }
+
+        if (question.type === 'MCQ' && uniqueSelected.length > 1) {
+          throw new AppError(400, 'INVALID_ANSWER_SELECTION', 'Single-choice MCQ questions accept at most one option');
+        }
+        if (question.type === 'TRUE_FALSE' && uniqueSelected.length > 1) {
+          throw new AppError(400, 'INVALID_ANSWER_SELECTION', 'True/False questions accept exactly one option when answered');
+        }
+
+        normalizedAnswers.set(question.id, uniqueSelected.sort());
+      }
+
+      // Atomic conditional claim: under PostgreSQL READ COMMITTED, updateMany acquires a row-level lock
+      // on the AssessmentAttempt row. Only one concurrent request can match status = 'IN_PROGRESS'.
+      const claim = await tx.assessmentAttempt.updateMany({
+        where: { id: attemptId, userId, status: 'IN_PROGRESS' },
+        data: { status: 'SUBMITTED' },
+      });
+      if (claim.count === 0) {
+        throw new AppError(409, 'ATTEMPT_ALREADY_SUBMITTED', 'This assessment attempt has already been submitted');
+      }
+
       let totalScore = 0;
       let maxScore = 0;
 
@@ -210,11 +300,14 @@ export class AssessmentsService {
         pointsAwarded: number;
         maxPoints: number;
         explanation: string | null;
+        selectedOptionIds: string[];
+        selectedOptionTexts: string[];
       }> = [];
 
       for (const q of attempt.assessment.questions) {
         maxScore += q.points;
-        const selected = Array.from(new Set(answerMap.get(q.id) || [])).sort();
+        const selected = normalizedAnswers.get(q.id) || [];
+        const selectedSet = new Set(selected);
         const correctIds = q.options
           .filter((o) => o.isCorrect)
           .map((o) => o.id)
@@ -238,6 +331,8 @@ export class AssessmentsService {
           pointsAwarded,
           maxPoints: q.points,
           explanation: q.explanation,
+          selectedOptionIds: selected,
+          selectedOptionTexts: q.options.filter((o) => selectedSet.has(o.id)).map((o) => o.text),
         });
       }
 
@@ -252,7 +347,7 @@ export class AssessmentsService {
           maxScore,
           scorePercent,
           passed,
-          submittedAt: new Date(),
+          submittedAt: now,
         },
       });
 
@@ -278,8 +373,14 @@ export class AssessmentsService {
         },
       });
 
-      return { attempt: updatedAttempt, results: questionResults };
+      return { kind: 'GRADED' as const, attempt: updatedAttempt, results: questionResults };
     });
+
+    if (outcome.kind === 'EXPIRED') {
+      throw new AppError(400, 'ATTEMPT_EXPIRED', 'This assessment attempt has expired and can no longer be submitted');
+    }
+
+    return { attempt: outcome.attempt, results: outcome.results };
   }
 }
 
